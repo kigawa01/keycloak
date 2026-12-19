@@ -1,0 +1,59 @@
+name: Build custom Keycloak image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Build Keycloak distribution
+        run: |
+          set -euo pipefail
+          MAVEN_ARGS="-B -nsu"
+          ./mvnw $MAVEN_ARGS install -Pdistribution -am -pl distribution/maven-plugins/licenses-processor
+          ./mvnw $MAVEN_ARGS install dependency:resolve dependency:resolve-plugins -V -e -DskipTests -DskipExamples -DexcludeGroupIds=org.keycloak -Dsilent=true -DcommitProtoLockChanges=true
+          ls -la quarkus/dist/target/keycloak*.tar.gz
+
+      - name: Build container image
+        run: |
+          set -euo pipefail
+          TARBALL=$(basename quarkus/dist/target/keycloak-*.tar.gz)
+          cp quarkus/dist/target/keycloak-*.tar.gz quarkus/container/
+          VERSION="${TARBALL#keycloak-}"
+          VERSION="${VERSION%.tar.gz}"
+          VERSION="${VERSION%-SNAPSHOT}"
+          TAG="${VERSION}-cimd1"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          docker build quarkus/container \
+            --build-arg KEYCLOAK_DIST="$TARBALL" \
+            -t "ghcr.io/kigawa01/keycloak:$TAG" \
+            -t "ghcr.io/kigawa01/keycloak:cimd-test" .
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image
+        run: |
+          set -euo pipefail
+          docker push "ghcr.io/kigawa01/keycloak:$TAG"
+          docker push "ghcr.io/kigawa01/keycloak:cimd-test"
